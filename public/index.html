@@ -471,11 +471,11 @@ async function loadCompanies(){
   status.textContent = 'Lade aktuelle Kennzahlen …';
   status.classList.remove('error');
   try{
-    const tickerParam = extraTickers.length ? `?tickers=${extraTickers.join(',')}` : '';
+    const tickerParam = extraTickers.length ? `?tickers=${encodeURIComponent(extraTickers.join(','))}` : '';
     const res = await fetch(`/api/screener${tickerParam}`);
     if(!res.ok) throw new Error('Serverfehler');
     const data = await res.json();
-    companies = data.companies;
+    companies = data.companies.filter(c=>typeof c.name==='string' && [c.pe,c.pb,c.de].every(Number.isFinite));
     const time = new Date(data.updatedAt).toLocaleString('de-DE');
     status.textContent = `Stand: ${time} · Quelle: Financial Modeling Prep`;
     render();
@@ -509,13 +509,9 @@ function render(){
     if(passes) passCount++;
     const tr = document.createElement('tr');
     if(!passes) tr.classList.add('excluded');
-    tr.innerHTML = `
-      <td class="name">${c.name}</td>
-      <td>${c.pe.toFixed(1)}</td>
-      <td>${c.pb.toFixed(1)}</td>
-      <td>${c.de.toFixed(1)}</td>
-      <td class="${passes ? 'score-good' : 'score-bad'}">${passes ? 'im Rahmen' : 'außerhalb'}</td>
-    `;
+    for (const [value,cls] of [[c.name,'name'],[c.pe.toFixed(1),''],[c.pb.toFixed(1),''],[c.de.toFixed(1),''],[passes?'im Rahmen':'außerhalb',passes?'score-good':'score-bad']]) {
+      const td=document.createElement('td'); td.textContent=String(value); if(cls)td.className=cls; tr.append(td);
+    }
     tbody.appendChild(tr);
   });
 
@@ -524,7 +520,7 @@ function render(){
 
 tickerAdd.addEventListener('click', () => {
   const val = tickerBox.value.trim().toUpperCase();
-  if(val && !extraTickers.includes(val)){
+  if(/^[A-Z0-9][A-Z0-9.-]{0,14}$/.test(val) && extraTickers.length<25 && !extraTickers.includes(val)){
     extraTickers.push(val);
     tickerBox.value = '';
     loadCompanies();
@@ -540,3 +536,4 @@ loadCompanies();
 
 </body>
 </html>
+
