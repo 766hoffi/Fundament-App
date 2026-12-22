@@ -16,4 +16,5 @@ jobs:
         run: |
           node --check api/screener.js
           node tests/security.mjs
+          node tests/shared-quota.mjs
           test ! -f public/api/screener.js

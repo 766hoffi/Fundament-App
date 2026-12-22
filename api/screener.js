@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 // Diese Funktion läuft auf dem Server (nicht im Browser des Nutzers).
 // Der API-Key bleibt dadurch geheim - niemand kann ihn im Quelltext sehen.
 
@@ -32,13 +33,40 @@ const DEFAULT_TICKERS = {
   "CBA.AX": "Commonwealth Bank"
 };
 
-// Limits are process-local. A shared, provider-side quota is still required
-// for multiple serverless instances.
+// Process-local bounds supplement the shared provider-call budget below.
 const MAX_SYMBOLS = 25, MAX_QUERY_LENGTH = 400, MAX_CONCURRENT = 4;
 const MAX_CALLS_PER_MINUTE = 30, MAX_CALLS_PER_DAY = 120, MAX_REQUESTS_PER_MINUTE = 20;
 const TTL = 60 * 60 * 1000;
 const cache = new Map(), pending = new Map();
 let calls = [], requests = [], active = 0;
+// Shared, atomic sliding-window budget for serverless deployments. No
+// third-party calls when configuration is absent; fail closed in hosted mode.
+const quotaLua = `
+local now=tonumber(ARGV[1])
+local count=tonumber(ARGV[2])
+local nonce=ARGV[3]
+redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now-86400000)
+redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now-60000)
+if redis.call('ZCARD',KEYS[1])+count>120 or redis.call('ZCOUNT',KEYS[1],now-60000,'+inf')+count>30 or redis.call('ZCARD',KEYS[2])>=20 then return 0 end
+for i=1,count do redis.call('ZADD',KEYS[1],now,nonce..':'..i) end
+redis.call('ZADD',KEYS[2],now,nonce)
+redis.call('PEXPIRE',KEYS[1],86401000)
+redis.call('PEXPIRE',KEYS[2],61000)
+return 1
+`;
+async function reserveSharedBudget(count) {
+  const host=process.env.FUNDAMENT_QUOTA_REST_URL, token=process.env.FUNDAMENT_QUOTA_REST_TOKEN;
+  const hosted=process.env.VERCEL==='1'||process.env.NODE_ENV==='production';
+  if(!host||!token)return hosted||host||token ? 'unavailable':'allowed';
+  try {
+    const url=new URL(host);
+    if(url.protocol!=='https:'||!url.hostname.endsWith('.upstash.io')||url.username||url.password||url.port||url.pathname!=='/'||url.search||url.hash)return 'unavailable';
+    const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(2500),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(['EVAL',quotaLua,'2','fundament:quota:v1:calls','fundament:quota:v1:requests',String(Date.now()),String(count),randomUUID()])});
+    if(!response.ok)return 'unavailable';
+    const data=await response.json();
+    return data.result===1?'allowed':data.result===0?'limited':'unavailable';
+  }catch{return 'unavailable';}
+}
 const tickerPattern = /^[A-Z0-9][A-Z0-9.-]{0,14}$/;
 function parseTickers(input) {
   if (input === undefined) return Object.keys(DEFAULT_TICKERS);
@@ -83,6 +111,11 @@ export default async function handler(req,res) {
   calls=calls.filter(ts=>now-ts<86400000);
   if(requests.length>=MAX_REQUESTS_PER_MINUTE) {res.setHeader('Retry-After','60');return res.status(429).json({error:'Anfragelimit erreicht'});}
   requests.push(now);
+  // Reserve the maximum number of potential new provider calls before any
+  // outbound request. Races may consume extra quota but cannot exceed it.
+  const possible=symbols.length;
+  const budget=await reserveSharedBudget(possible);
+  if(budget!=='allowed'){res.setHeader('Retry-After','60');return res.status(budget==='limited'?429:503).json({error:budget==='limited'?'Gemeinsames Kontingent erreicht':'Sicherheitskontingent nicht verfügbar'});}
   const result=[];
   for(let i=0;i<symbols.length;i+=MAX_CONCURRENT) result.push(...await Promise.all(symbols.slice(i,i+MAX_CONCURRENT).map(s=>quote(s,process.env.FMP_API_KEY))));
   const companies=result.filter(Boolean);
