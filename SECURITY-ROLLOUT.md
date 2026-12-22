@@ -1,0 +1,3 @@
+# Security rollout
+
+The new serverless quota fails closed without a configured shared Redis REST quota service. Before approving or merging for production, configure FUNDAMENT_QUOTA_REST_URL and FUNDAMENT_QUOTA_REST_TOKEN as server-side environment variables (HTTPS Upstash endpoint, least privilege), and verify real concurrent requests across separate instances, quota expiry, provider caps and service failure. Never expose the token to the client. Offline mocked tests do not demonstrate real Redis integration. No production service has been configured or provisioned. The quota intentionally reserves potential calls, including cache hits, to avoid overspending. Network-layer DDoS mitigation and production monitoring are separate hosting controls.
